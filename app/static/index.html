@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel helpdesk</title>
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#f4f6f5, #151918); --panel: light-dark(#fff, #1f2523);
+    --ink: light-dark(#1b2321, #e8edeb); --mute: light-dark(#5b6764, #9aa8a4); --line: light-dark(#d7dedb, #35403c);
+    --brand: light-dark(#0b6b57, #4cc3a5); --on: light-dark(#fff, #0c1a16); --warn: light-dark(#9a3b12, #f0a27c); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template: auto 1fr auto / minmax(0, 1fr); background: var(--bg);
+    color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  header, main, form { width: 100%; max-width: 760px; margin: 0 auto; padding: 16px 20px; }
+  h1 { font-size: 20px; margin: 0; } header p { margin: 2px 0 0; color: var(--mute); font-size: 14px; }
+  main { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 85%; padding: 10px 14px; border-radius: 12px; overflow-wrap: anywhere; }
+  .me { align-self: flex-end; background: var(--brand); color: var(--on); }
+  .bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .bot.blocked { border-color: var(--warn); }
+  .msg p { margin: 0; white-space: pre-wrap; }
+  .meta { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); color: var(--mute); font-size: 13px; list-style: none; }
+  .meta .flag { color: var(--warn); }
+  .try { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 10px 14px; min-height: 44px; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.main { background: var(--brand); border-color: var(--brand); color: var(--on); }
+  button.rec { background: var(--warn); border-color: var(--warn); color: var(--on); }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header><h1>Kestrel helpdesk</h1><p>Ask about HR and IT by typing or speaking.</p></header>
+<main id="log" aria-live="polite">
+  <div class="try" id="try">
+    <button>How many leave days does E102 have left?</button>
+    <button>Can I work from another country?</button>
+    <button>I lost my laptop, what do I do?</button>
+  </div>
+</main>
+<form id="form">
+  <button type="button" id="mic" aria-pressed="false">Speak</button>
+  <input id="text" placeholder="Type a question" aria-label="Question" autocomplete="off">
+  <button class="main" id="send">Send</button>
+</form>
+<script>
+const $ = id => document.getElementById(id), log = $("log"), mic = $("mic");
+const thread = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+let recorder = null, timer = null, player = null;
+
+function bubble(kind, text) {
+  const div = document.createElement("div"), p = document.createElement("p");
+  div.className = "msg " + kind; p.textContent = text; div.append(p); log.append(div);
+  div.scrollIntoView({ block: "end" });
+  return div;
+}
+function render(div, r) {
+  div.firstChild.textContent = r.answer;
+  if (r.blocked) div.classList.add("blocked");
+  const lines = r.sources.map(s => [s.type === "policy"
+    ? `[${s.n}] ${s.title}, ${s.section} (${s.source})` : `Employee database, ${s.tool}`, ""]);
+  if (r.blocked) lines.push(["Guardrail: " + r.blocked.replace("_", " "), "flag"]);
+  if (r.redacted.length) lines.push(["Redacted: " + r.redacted.join(", ").toLowerCase().replaceAll("_", " "), "flag"]);
+  if (r.tool_text_removed) lines.push(["Removed instruction-like text from a tool result", "flag"]);
+  if (lines.length) {
+    const ul = document.createElement("ul"); ul.className = "meta";
+    for (const [t, c] of lines) {
+      const li = document.createElement("li"); li.textContent = t; li.className = c; ul.append(li);
+    }
+    div.append(ul);
+  }
+  div.scrollIntoView({ block: "end" });
+}
+function busy(on) { $("send").disabled = mic.disabled = on; }
+
+async function call(url, options, mine) {
+  busy(true); $("try").style.display = "none";
+  const reply = bubble("bot", "Thinking…");
+  try {
+    const res = await fetch(url, options);
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "That request was not accepted.");
+    if (mine) mine.firstChild.textContent = data.transcript;
+    render(reply, data);
+    if (data.audio_wav_base64) {
+      player = new Audio("data:audio/wav;base64," + data.audio_wav_base64);
+      player.play().catch(() => {
+        const b = document.createElement("button"); b.textContent = "Play answer";
+        b.onclick = () => player.play(); reply.append(b);
+      });
+    }
+  } catch (e) {
+    if (mine) mine.remove();
+    reply.firstChild.textContent = e instanceof TypeError ? "Can't reach the helpdesk. Check that the app is running." : e.message;
+  } finally { busy(false); }
+}
+function sendText(q) {
+  bubble("me", q);
+  call("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: q, thread_id: thread }) });
+}
+$("form").onsubmit = e => { e.preventDefault(); const q = $("text").value.trim(); if (q && !$("send").disabled) { $("text").value = ""; sendText(q); } };
+$("try").onclick = e => { if (e.target.tagName === "BUTTON") sendText(e.target.textContent); };
+
+// Convert whatever the browser records to 16 kHz mono WAV, so the server needs no ffmpeg.
+async function toWav(blob) {
+  const ctx = new AudioContext(), src = await ctx.decodeAudioData(await blob.arrayBuffer()); ctx.close();
+  const off = new OfflineAudioContext(1, Math.ceil(src.duration * 16000), 16000), node = off.createBufferSource();
+  node.buffer = src; node.connect(off.destination); node.start();
+  const pcm = (await off.startRendering()).getChannelData(0), v = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+  return new Blob([v], { type: "audio/wav" });
+}
+function micState(on) { mic.textContent = on ? "Stop and ask" : "Speak"; mic.classList.toggle("rec", on); mic.setAttribute("aria-pressed", on); }
+mic.onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  player?.pause();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { bubble("bot", "I can't use the microphone. Allow it for this page (it must be opened on localhost or over https), then try again."); return; }
+  const parts = []; recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => parts.push(e.data);
+  recorder.onstop = async () => {
+    clearTimeout(timer); stream.getTracks().forEach(t => t.stop());
+    const type = recorder.mimeType; recorder = null; micState(false);
+    try {
+      const body = new FormData();
+      body.append("audio", await toWav(new Blob(parts, { type })), "question.wav"); body.append("thread_id", thread);
+      call("/api/voice", { method: "POST", body }, bubble("me", "Transcribing…"));
+    } catch { bubble("bot", "That recording was too short. Please try again."); }
+  };
+  recorder.start(); micState(true);
+  timer = setTimeout(() => recorder?.stop(), 28000);
+};
+</script>
+</body>
+</html>

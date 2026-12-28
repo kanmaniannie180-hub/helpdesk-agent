@@ -1,0 +1,18 @@
+langgraph==1.3.6
+langchain-core==1.9.6
+langchain-google-genai==4.6.1
+langchain-openai==1.8.11
+langchain-mcp-adapters==0.3.2
+mcp==1.30.0
+psycopg[binary,pool]==3.3.11
+pgvector==0.5.1
+fastapi==0.168.5
+uvicorn==0.58.0
+python-multipart==0.0.37
+python-dotenv==1.2.5
+httpx==0.29.0
+numpy==2.5.5
+# 2.x dropped the espeak-ng front end that Piper voices need.
+sherpa-onnx==1.13.8
+soundfile==0.14.0
+pytest==9.2.0
